@@ -4,6 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
+import android.util.Base64
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import org.json.JSONObject
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
@@ -37,6 +43,9 @@ class BotService : AccessibilityService() {
     private var finalPressed = false
     private var captchaShown = false
     private var lastClick = 0L
+    private var captchaSolving = false
+    private var captchaTries = 0
+    private var captchaNextTry = 0L
 
     private val entryButtons = listOf("Beli Dengan Voucher", "Beli Sekarang")
     private val finalButton = "Buat Pesanan"
@@ -72,12 +81,17 @@ class BotService : AccessibilityService() {
         chosen.clear()
         finalPressed = false
         captchaShown = false
+        captchaTries = 0
     }
 
     private fun step() {
         if (BotState.debugAt > 0 && BotState.nowMs() >= BotState.debugAt) {
             BotState.debugAt = 0
             BotState.debugResult = snapshot()
+        }
+        if (BotState.captchaTestAt > 0 && BotState.nowMs() >= BotState.captchaTestAt) {
+            BotState.captchaTestAt = 0
+            solveCaptcha(true)
         }
         if (BotState.recordAt > 0) {
             val left = BotState.recordAt - BotState.nowMs()
@@ -144,8 +158,15 @@ class BotService : AccessibilityService() {
             return
         }
 
-        // 1) Captcha: tunggu kamu geser manual
+        // 1) Captcha: solver otomatis (kalau diaktifkan) atau tunggu kamu geser manual
         if (isCaptcha(nodes)) {
+            if (BotState.captchaOn && BotState.captchaKey.isNotBlank() &&
+                Build.VERSION.SDK_INT >= 30 && captchaTries < 3
+            ) {
+                BotState.status = "CAPTCHA terdeteksi, solver otomatis bekerja (percobaan ${captchaTries + 1}/3)..."
+                if (!captchaSolving && now >= captchaNextTry) solveCaptcha(false)
+                return
+            }
             if (!captchaShown) {
                 captchaShown = true
                 vibrate()
@@ -154,6 +175,7 @@ class BotService : AccessibilityService() {
             return
         }
         captchaShown = false
+        captchaTries = 0
 
         // 2) Halaman checkout
         val fin = find(nodes, finalButton)
@@ -799,6 +821,152 @@ class BotService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(p, 0, 40))
             .build()
         dispatchGesture(g, null, null)
+    }
+
+    // ---------- Solver captcha puzzle geser ----------
+
+    private fun solveCaptcha(test: Boolean) {
+        if (Build.VERSION.SDK_INT < 30) {
+            BotState.status = "Solver captcha butuh Android 11 ke atas"
+            return
+        }
+        if (captchaSolving) return
+        if (BotState.captchaKey.isBlank()) {
+            BotState.status = "Solver captcha: API key belum diisi"
+            return
+        }
+        captchaSolving = true
+        if (!test) captchaTries++
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    val bmp = try {
+                        val hw = result.hardwareBuffer
+                        val hwBmp = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                        val copy = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                        hwBmp?.recycle()
+                        hw.close()
+                        copy
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (bmp == null) {
+                        captchaFail("Solver captcha: gagal membaca screenshot")
+                        return
+                    }
+                    Thread { runSolver(bmp) }.start()
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    captchaFail("Solver captcha: screenshot gagal (kode $errorCode)")
+                }
+            }
+        )
+    }
+
+    private fun captchaFail(msg: String) {
+        handler.post {
+            captchaSolving = false
+            captchaNextTry = BotState.nowMs() + 1000
+            BotState.status = msg
+        }
+    }
+
+    private fun parsePct(s: String, n: Int): List<Float>? {
+        val v = s.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        return if (v.size == n) v else null
+    }
+
+    private fun cropPct(b: Bitmap, rect: String): Bitmap? {
+        val r = parsePct(rect, 4) ?: return null
+        val l = (b.width * r[0] / 100f).toInt().coerceIn(0, b.width - 2)
+        val t = (b.height * r[1] / 100f).toInt().coerceIn(0, b.height - 2)
+        val rr = (b.width * r[2] / 100f).toInt().coerceIn(l + 1, b.width)
+        val bb = (b.height * r[3] / 100f).toInt().coerceIn(t + 1, b.height)
+        return Bitmap.createBitmap(b, l, t, rr - l, bb - t)
+    }
+
+    private fun b64(b: Bitmap): String {
+        val o = ByteArrayOutputStream()
+        b.compress(Bitmap.CompressFormat.PNG, 100, o)
+        return Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun runSolver(bmp: Bitmap) {
+        try {
+            val pz = cropPct(bmp, BotState.captchaPuzzleRect)
+            val pc = cropPct(bmp, BotState.captchaPieceRect)
+            val hd = parsePct(BotState.captchaHandle, 2)
+            if (pz == null || pc == null || hd == null) {
+                captchaFail("Solver captcha: format area/tombol salah (pakai angka dipisah koma)")
+                return
+            }
+            BotState.lastPuzzle = pz
+            BotState.lastPiece = pc
+
+            val url = URL(
+                "https://www.sadcaptcha.com/api/v1/puzzle?licenseKey=" +
+                    URLEncoder.encode(BotState.captchaKey.trim(), "UTF-8")
+            )
+            val body = JSONObject()
+                .put("puzzleImageB64", b64(pz))
+                .put("pieceImageB64", b64(pc))
+                .toString()
+            val c = url.openConnection() as HttpURLConnection
+            c.requestMethod = "POST"
+            c.connectTimeout = 10000
+            c.readTimeout = 15000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toByteArray()) }
+            val code = c.responseCode
+            if (code == 401) {
+                captchaFail("Solver captcha: API key salah atau kredit habis")
+                return
+            }
+            if (code == 400) {
+                captchaFail("Solver captcha: jawaban tidak ketemu (cek area crop)")
+                return
+            }
+            if (code != 200) {
+                captchaFail("Solver captcha: server membalas $code")
+                return
+            }
+            val txt = c.inputStream.bufferedReader().readText()
+            val prop = JSONObject(txt).getDouble("slideXProportion").toFloat()
+            val dist = prop * pz.width * BotState.captchaScale
+            val x0 = bmp.width * hd[0] / 100f
+            val y0 = bmp.height * hd[1] / 100f
+            handler.post { swipeHandle(x0, y0, dist) }
+        } catch (e: Exception) {
+            captchaFail("Solver captcha error: ${e.message}")
+        }
+    }
+
+    private fun swipeHandle(x0: Float, y0: Float, dist: Float) {
+        val p = Path().apply {
+            moveTo(x0, y0)
+            lineTo(x0 + dist * 0.8f, y0 + 2f)
+            lineTo(x0 + dist, y0)
+        }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 700))
+            .build()
+        BotState.status = "Solver captcha: geser ${dist.toInt()} px"
+        val ok = dispatchGesture(g, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                captchaSolving = false
+                captchaNextTry = BotState.nowMs() + 2000
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                captchaSolving = false
+                captchaNextTry = BotState.nowMs() + 1000
+            }
+        }, null)
+        if (!ok) captchaFail("Solver captcha: gesture ditolak")
     }
 
     private fun vibrate() {
