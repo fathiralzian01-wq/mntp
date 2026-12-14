@@ -11,6 +11,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -23,6 +24,34 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var seqEt: EditText
     private lateinit var logView: TextView
+    private lateinit var capBtn: Button
+    private var capOn = false
+    private lateinit var capKeyEt: EditText
+    private lateinit var capPuzzleEt: EditText
+    private lateinit var capPieceEt: EditText
+    private lateinit var capHandleEt: EditText
+    private lateinit var capScaleEt: EditText
+    private lateinit var capPuzzleImg: ImageView
+    private lateinit var capPieceImg: ImageView
+    private var shownPuzzle: android.graphics.Bitmap? = null
+    private var shownPiece: android.graphics.Bitmap? = null
+
+    private fun saveCaptchaCfg() {
+        BotState.captchaOn = capOn
+        BotState.captchaKey = capKeyEt.text.toString().trim()
+        BotState.captchaPuzzleRect = capPuzzleEt.text.toString().trim()
+        BotState.captchaPieceRect = capPieceEt.text.toString().trim()
+        BotState.captchaHandle = capHandleEt.text.toString().trim()
+        BotState.captchaScale = capScaleEt.text.toString().trim().toFloatOrNull() ?: 1.0f
+        getSharedPreferences("cfg", MODE_PRIVATE).edit()
+            .putBoolean("cap_on", BotState.captchaOn)
+            .putString("cap_key", BotState.captchaKey)
+            .putString("cap_puzzle", BotState.captchaPuzzleRect)
+            .putString("cap_piece", BotState.captchaPieceRect)
+            .putString("cap_handle", BotState.captchaHandle)
+            .putFloat("cap_scale", BotState.captchaScale)
+            .apply()
+    }
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -35,6 +64,10 @@ class MainActivity : Activity() {
                 base + "\n\nHasil cek layar:\n" + BotState.debugResult
             } else base
             logView.text = "Offset jam: ${BotState.clockOffset} ms\nLog:\n" + BotState.logText(25)
+            val pz = BotState.lastPuzzle
+            if (pz !== shownPuzzle) { shownPuzzle = pz; capPuzzleImg.setImageBitmap(pz) }
+            val pc = BotState.lastPiece
+            if (pc !== shownPiece) { shownPiece = pc; capPieceImg.setImageBitmap(pc) }
             handler.postDelayed(this, 500)
         }
     }
@@ -286,6 +319,50 @@ class MainActivity : Activity() {
             }
         }
 
+        val prefs0 = getSharedPreferences("cfg", MODE_PRIVATE)
+        capOn = prefs0.getBoolean("cap_on", false)
+        capBtn = Button(this).apply {
+            fun render() {
+                text = if (capOn) "SOLVER CAPTCHA: AKTIF (tekan untuk matikan)"
+                else "SOLVER CAPTCHA: MATI (tekan untuk aktifkan)"
+            }
+            render()
+            setOnClickListener {
+                capOn = !capOn
+                render()
+                saveCaptchaCfg()
+            }
+        }
+        capKeyEt = EditText(this).apply {
+            setText(prefs0.getString("cap_key", ""))
+            hint = "API key SadCaptcha"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        capPuzzleEt = EditText(this).apply {
+            setText(prefs0.getString("cap_puzzle", BotState.captchaPuzzleRect))
+        }
+        capPieceEt = EditText(this).apply {
+            setText(prefs0.getString("cap_piece", BotState.captchaPieceRect))
+        }
+        capHandleEt = EditText(this).apply {
+            setText(prefs0.getString("cap_handle", BotState.captchaHandle))
+        }
+        capScaleEt = EditText(this).apply {
+            setText(prefs0.getFloat("cap_scale", 1.0f).toString())
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        capPuzzleImg = ImageView(this).apply { adjustViewBounds = true }
+        capPieceImg = ImageView(this).apply { adjustViewBounds = true }
+        val capTest = Button(this).apply {
+            text = "TES SOLVER CAPTCHA (munculkan captcha, mulai 5 detik lagi)"
+            setOnClickListener {
+                saveCaptchaCfg()
+                BotState.captchaTestAt = BotState.nowMs() + 5000L
+                BotState.status = "Tes solver captcha mulai 5 detik lagi, pindah ke Shopee"
+            }
+        }
+        saveCaptchaCfg()
+
         statusView = TextView(this).apply { setPadding(0, pad, 0, 0) }
         logView = TextView(this).apply {
             textSize = 11f
@@ -293,6 +370,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(openSettings)
+        root.addView(capBtn)
         root.addView(label("Link produk yang mau dibeli (dibuka otomatis saat MULAI)"))
         root.addView(linkEt)
         root.addView(label("Jam flash sale (HH:mm:ss, waktu HP, hari ini)"))
@@ -326,6 +404,20 @@ class MainActivity : Activity() {
         root.addView(recBtn)
         root.addView(seqStart)
         root.addView(seqTest)
+        root.addView(label("SOLVER CAPTCHA (butuh Android 11+, API key SadCaptcha berbayar)"))
+        root.addView(capKeyEt)
+        root.addView(label("Area gambar puzzle: kiri,atas,kanan,bawah (% layar)"))
+        root.addView(capPuzzleEt)
+        root.addView(label("Area potongan puzzle: kiri,atas,kanan,bawah (% layar)"))
+        root.addView(capPieceEt)
+        root.addView(label("Posisi tombol geser: x,y (% layar)"))
+        root.addView(capHandleEt)
+        root.addView(label("Pengali jarak geser (1.0 = pas, ubah kalau meleset)"))
+        root.addView(capScaleEt)
+        root.addView(capTest)
+        root.addView(label("Pratinjau crop terakhir (puzzle lalu potongan). Atur area sampai crop pas."))
+        root.addView(capPuzzleImg)
+        root.addView(capPieceImg)
         root.addView(diag)
         root.addView(syncBtn)
         root.addView(themeBtn)
@@ -482,6 +574,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        saveCaptchaCfg()
         BotState.seqText = seqEt.text.toString()
         handler.removeCallbacks(refresh)
         super.onPause()
