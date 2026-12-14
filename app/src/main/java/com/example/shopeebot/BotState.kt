@@ -66,6 +66,10 @@ object BotState {
     @Volatile var captchaHandle = "14,62"            // x,y tombol geser
     @Volatile var captchaScale = 1.0f                // pengali jarak geser
     @Volatile var captchaTestAt = 0L
+    @Volatile var captchaResult = "Belum ada percobaan"
+    @Volatile var captchaState = 0      // 1 = berhasil, -1 = gagal, 0 = belum / tidak pasti
+    @Volatile var captchaOk = 0
+    @Volatile var captchaBad = 0
     @Volatile var lastPuzzle: Bitmap? = null
     @Volatile var lastPiece: Bitmap? = null
 
