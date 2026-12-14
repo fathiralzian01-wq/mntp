@@ -1,5 +1,6 @@
 package com.example.shopeebot
 
+import android.graphics.Bitmap
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -56,6 +57,17 @@ object BotState {
     @Volatile var seqStartAt = 0L
     @Volatile var seqWaitIdx = 1
     @Volatile var recordAt = 0L
+
+    // Solver captcha puzzle geser (SadCaptcha). Semua area dalam % layar.
+    @Volatile var captchaOn = false
+    @Volatile var captchaKey = ""
+    @Volatile var captchaPuzzleRect = "8,28,92,52"   // kiri,atas,kanan,bawah gambar puzzle
+    @Volatile var captchaPieceRect = "8,28,24,52"    // kiri,atas,kanan,bawah potongan puzzle
+    @Volatile var captchaHandle = "14,62"            // x,y tombol geser
+    @Volatile var captchaScale = 1.0f                // pengali jarak geser
+    @Volatile var captchaTestAt = 0L
+    @Volatile var lastPuzzle: Bitmap? = null
+    @Volatile var lastPiece: Bitmap? = null
 
     fun nowMs(): Long = System.currentTimeMillis() + clockOffset
 
