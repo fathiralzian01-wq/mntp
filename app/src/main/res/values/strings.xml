@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Shopee Bot</string>
+    <string name="service_desc">Membantu menekan tombol beli dan buat pesanan di aplikasi Shopee sesuai jadwal yang kamu atur.</string>
+</resources>
